@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -138,13 +138,17 @@ export default function InventoryStockControlPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<ActiveTab>("STOCK");
 
-  // Table Filters
+  // Table Filters & Pagination
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
   const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [ingredientsPage, setIngredientsPage] = useState(1);
 
-  // Ledger Filter
+  // Ledger Filter & Pagination
   const [ledgerFilter, setLedgerFilter] = useState<LedgerFilter>("ALL");
+  const [ledgerPage, setLedgerPage] = useState(1);
+
+  const ITEMS_PER_PAGE = 10;
 
   // Slide-Over Stock Movement Drawer State
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -383,6 +387,35 @@ export default function InventoryStockControlPage() {
       return true;
     });
   }, [transactions, ledgerFilter]);
+
+  // Reset pages to 1 when filters change
+  useEffect(() => {
+    setIngredientsPage(1);
+  }, [searchQuery, selectedCategory, lowStockOnly]);
+
+  useEffect(() => {
+    setLedgerPage(1);
+  }, [ledgerFilter]);
+
+  const totalIngredientPages = Math.max(
+    1,
+    Math.ceil(visibleIngredients.length / ITEMS_PER_PAGE)
+  );
+  const safeIngredientsPage = Math.min(ingredientsPage, totalIngredientPages);
+  const paginatedIngredients = useMemo(() => {
+    const start = (safeIngredientsPage - 1) * ITEMS_PER_PAGE;
+    return visibleIngredients.slice(start, start + ITEMS_PER_PAGE);
+  }, [visibleIngredients, safeIngredientsPage]);
+
+  const totalLedgerPages = Math.max(
+    1,
+    Math.ceil(visibleTransactions.length / ITEMS_PER_PAGE)
+  );
+  const safeLedgerPage = Math.min(ledgerPage, totalLedgerPages);
+  const paginatedTransactions = useMemo(() => {
+    const start = (safeLedgerPage - 1) * ITEMS_PER_PAGE;
+    return visibleTransactions.slice(start, start + ITEMS_PER_PAGE);
+  }, [visibleTransactions, safeLedgerPage]);
 
   // Drawer Selected Ingredient & Live Balance Preview
   const activeIngredient = useMemo(
@@ -740,7 +773,7 @@ export default function InventoryStockControlPage() {
                       </td>
                     </tr>
                   ) : (
-                    visibleIngredients.map((ing) => {
+                    paginatedIngredients.map((ing) => {
                       const isOut = ing.currentStock <= 0;
                       const isLow = ing.currentStock <= ing.reorderThreshold;
                       const targetScale = Math.max(ing.reorderThreshold * 3, 1);
@@ -834,6 +867,54 @@ export default function InventoryStockControlPage() {
                 </tbody>
               </table>
             </div>
+
+            {/* Raw Ingredients Pagination Footer */}
+            {!isLoading && visibleIngredients.length > 0 && (
+              <div className="px-4 py-3 border-t border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                <span>
+                  Showing{" "}
+                  <strong className="text-[#0F172A] dark:text-white font-mono">
+                    {(safeIngredientsPage - 1) * ITEMS_PER_PAGE + 1}–
+                    {Math.min(
+                      safeIngredientsPage * ITEMS_PER_PAGE,
+                      visibleIngredients.length
+                    )}
+                  </strong>{" "}
+                  of{" "}
+                  <strong className="text-[#0F172A] dark:text-white font-mono">
+                    {visibleIngredients.length}
+                  </strong>{" "}
+                  ingredients
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safeIngredientsPage <= 1}
+                    onClick={() =>
+                      setIngredientsPage((p) => Math.max(1, p - 1))
+                    }
+                    className="px-3 py-1.5 rounded-full border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#080C18] font-semibold text-[#0F172A] dark:text-white disabled:opacity-40 hover:border-[#2563EB] dark:hover:border-[#F5B800] transition"
+                  >
+                    Previous
+                  </button>
+                  <span className="font-mono text-[11px] px-2">
+                    Page {safeIngredientsPage} / {totalIngredientPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeIngredientsPage >= totalIngredientPages}
+                    onClick={() =>
+                      setIngredientsPage((p) =>
+                        Math.min(totalIngredientPages, p + 1)
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-full border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#080C18] font-semibold text-[#0F172A] dark:text-white disabled:opacity-40 hover:border-[#2563EB] dark:hover:border-[#F5B800] transition"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Bottom: Stock Movement Ledger */}
@@ -903,7 +984,7 @@ export default function InventoryStockControlPage() {
                       </td>
                     </tr>
                   ) : (
-                    visibleTransactions.slice(0, 25).map((tx) => {
+                    paginatedTransactions.map((tx) => {
                       const isPositive = tx.quantityDelta > 0;
                       const isWaste =
                         tx.type === "WASTE" || tx.type === "SPOILAGE";
@@ -977,6 +1058,50 @@ export default function InventoryStockControlPage() {
                 </tbody>
               </table>
             </div>
+
+            {/* Stock Movement Ledger Pagination Footer */}
+            {!isLoading && visibleTransactions.length > 0 && (
+              <div className="px-4 py-3 border-t border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                <span>
+                  Showing{" "}
+                  <strong className="text-[#0F172A] dark:text-white font-mono">
+                    {(safeLedgerPage - 1) * ITEMS_PER_PAGE + 1}–
+                    {Math.min(
+                      safeLedgerPage * ITEMS_PER_PAGE,
+                      visibleTransactions.length
+                    )}
+                  </strong>{" "}
+                  of{" "}
+                  <strong className="text-[#0F172A] dark:text-white font-mono">
+                    {visibleTransactions.length}
+                  </strong>{" "}
+                  movements
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safeLedgerPage <= 1}
+                    onClick={() => setLedgerPage((p) => Math.max(1, p - 1))}
+                    className="px-3 py-1.5 rounded-full border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#080C18] font-semibold text-[#0F172A] dark:text-white disabled:opacity-40 hover:border-[#2563EB] dark:hover:border-[#F5B800] transition"
+                  >
+                    Previous
+                  </button>
+                  <span className="font-mono text-[11px] px-2">
+                    Page {safeLedgerPage} / {totalLedgerPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeLedgerPage >= totalLedgerPages}
+                    onClick={() =>
+                      setLedgerPage((p) => Math.min(totalLedgerPages, p + 1))
+                    }
+                    className="px-3 py-1.5 rounded-full border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#080C18] font-semibold text-[#0F172A] dark:text-white disabled:opacity-40 hover:border-[#2563EB] dark:hover:border-[#F5B800] transition"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       ) : (

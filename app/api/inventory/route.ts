@@ -7,6 +7,7 @@ import {
 } from "@/lib/store";
 import { requireStaffRole } from "@/lib/api-auth";
 import { isLiveDatabaseConfigured, prisma } from "@/lib/db";
+import { getBusinessDateObject } from "@/lib/business-date";
 
 const StockAdjustSchema = z.object({
   action: z.literal("ADJUST_STOCK").optional(),
@@ -40,6 +41,67 @@ export async function GET() {
   if ("errorResponse" in guard) return guard.errorResponse;
 
   const store = getStore();
+
+  if (isLiveDatabaseConfigured()) {
+    try {
+      const [dbIngredients, dbRecipes, dbTx] = await Promise.all([
+        prisma.ingredient.findMany({ orderBy: { name: "asc" } }),
+        prisma.recipeItem.findMany({ include: { ingredient: true } }),
+        prisma.stockTransaction.findMany({
+          orderBy: { createdAt: "desc" },
+          take: 200,
+          include: {
+            ingredient: { select: { name: true, unit: true } },
+            actor: { select: { name: true } },
+          },
+        }),
+      ]);
+
+      return NextResponse.json({
+        ingredients: dbIngredients.map((i) => ({
+          id: i.id,
+          name: i.name,
+          sku: i.sku,
+          category: i.category,
+          unit: i.unit as "ml" | "g" | "pcs",
+          currentStock: Number(i.currentStock),
+          reorderThreshold: Number(i.reorderThreshold),
+          unitCost: Number(i.unitCost),
+          isAvailable: i.isAvailable,
+        })),
+        bomRecipes: dbRecipes.map((r) => ({
+          id: r.id,
+          variantId: r.variantId,
+          modifierId: r.modifierId,
+          ingredientId: r.ingredientId,
+          ingredientName: r.ingredient.name,
+          unit: r.ingredient.unit as "ml" | "g" | "pcs",
+          quantity: Number(r.quantity),
+          unitCost: Number(r.ingredient.unitCost),
+          replacesIngredientId: r.replacesIngredientId,
+        })),
+        stockTransactions: dbTx.map((t) => ({
+          id: t.id,
+          ingredientId: t.ingredientId,
+          ingredientName: t.ingredient.name,
+          unit: t.ingredient.unit as "ml" | "g" | "pcs",
+          type: t.type,
+          quantityDelta: Number(t.quantityDelta),
+          balanceAfter: Number(t.balanceAfter),
+          unitCost: Number(t.unitCost ?? 0),
+          reason: t.reason,
+          actorName: t.actor?.name || "System / POS",
+          businessDate: t.businessDate.toISOString().slice(0, 10),
+          createdAt: t.createdAt.toISOString(),
+        })),
+        products: store.products,
+        modifierGroups: store.modifierGroups,
+      });
+    } catch {
+      // Fall back to in-memory store if DB query fails
+    }
+  }
+
   return NextResponse.json({
     ingredients: store.ingredients,
     bomRecipes: store.bomRecipes,
@@ -127,6 +189,18 @@ export async function POST(req: NextRequest) {
             currentStock: res.ingredient.currentStock,
             isAvailable: res.ingredient.currentStock > 0,
             unitCost: res.ingredient.unitCost,
+          },
+        });
+        await prisma.stockTransaction.create({
+          data: {
+            ingredientId: res.ingredient.id,
+            type: parsed.type,
+            quantityDelta: res.transaction.quantityDelta,
+            balanceAfter: res.ingredient.currentStock,
+            unitCost: res.ingredient.unitCost,
+            reason: parsed.reason.trim(),
+            actorId: guard.user.id,
+            businessDate: getBusinessDateObject(new Date(), 5),
           },
         });
         safeRevalidateMenuTag();
