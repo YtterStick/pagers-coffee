@@ -47,9 +47,10 @@ export async function GET(
   const { orderCode } = await context.params;
   const code = orderCode.trim().toUpperCase();
   const store = getStore();
-  let order = store.orders.find((o) => o.orderCode.toUpperCase() === code);
+  let order: OrderRecord | undefined;
 
-  if (!order && isLiveDatabaseConfigured()) {
+  // Always read freshest state from Neon PostgreSQL first when connected
+  if (isLiveDatabaseConfigured()) {
     try {
       const dbOrder = await prisma.order.findUnique({
         where: { orderCode: code },
@@ -62,8 +63,12 @@ export async function GET(
         order = mapPrismaOrderToRecord(dbOrder);
       }
     } catch {
-      // Ignore DB fallback error
+      // Fall back to in-memory store
     }
+  }
+
+  if (!order) {
+    order = store.orders.find((o) => o.orderCode.toUpperCase() === code);
   }
 
   if (!order) {
@@ -78,11 +83,86 @@ export async function GET(
 }
 
 export async function POST(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ orderCode: string }> }
 ) {
   try {
     const { orderCode } = await context.params;
+    const code = orderCode.trim().toUpperCase();
+    let action: string | undefined;
+    try {
+      const body = await req.json();
+      action = body?.action;
+    } catch {
+      // Empty body defaults to legacy curbside check-in
+    }
+
+    if (action === "CONFIRM_RECEIVED") {
+      const store = getStore();
+      let target = store.orders.find((o) => o.orderCode.toUpperCase() === code);
+
+      if (!target && isLiveDatabaseConfigured()) {
+        const dbOrder = await prisma.order.findUnique({
+          where: { orderCode: code },
+          include: {
+            items: { include: { modifiers: true } },
+            payments: true,
+          },
+        });
+        if (dbOrder) {
+          target = mapPrismaOrderToRecord(dbOrder);
+          store.orders.unshift(target);
+        }
+      }
+
+      if (!target) {
+        return NextResponse.json({ error: "Order not found" }, { status: 404 });
+      }
+
+      const now = new Date();
+      target.status = "COMPLETED";
+      target.completedAt = now.toISOString();
+      target.items = target.items.map((item) => ({
+        ...item,
+        stationStatus: "COMPLETED",
+        completedAt: now.toISOString(),
+      }));
+      if (target.deliveryInfo) {
+        target.deliveryInfo = {
+          ...target.deliveryInfo,
+          riderStatus: "DELIVERED",
+        };
+      }
+
+      if (isLiveDatabaseConfigured()) {
+        try {
+          await prisma.orderItem.updateMany({
+            where: { orderId: target.id },
+            data: { stationStatus: "COMPLETED", completedAt: now },
+          });
+          await prisma.order.updateMany({
+            where: { orderCode: target.orderCode },
+            data: {
+              status: "COMPLETED",
+              completedAt: now,
+              ...(target.deliveryInfo
+                ? {
+                    deliveryInfoJson: target.deliveryInfo as unknown as Record<
+                      string,
+                      string
+                    >,
+                  }
+                : {}),
+            },
+          });
+        } catch {
+          // Non-fatal fallback
+        }
+      }
+
+      return NextResponse.json({ ok: true, order: sanitizePublicOrder(target) });
+    }
+
     const updated = await triggerCurbsideArrival(orderCode);
     if (isLiveDatabaseConfigured()) {
       try {
@@ -101,7 +181,7 @@ export async function POST(
         error:
           err instanceof Error
             ? err.message
-            : "Failed to check in for curbside",
+            : "Failed to update order status",
       },
       { status: 400 }
     );

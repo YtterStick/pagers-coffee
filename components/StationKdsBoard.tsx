@@ -33,6 +33,8 @@ export function StationKdsBoard({
   const [busyModeExtraMins, setBusyModeExtraMins] = useState(0);
   const [nowMs, setNowMs] = useState<number>(Date.now());
   const [curbsideAlerts, setCurbsideAlerts] = useState<OrderRecord[]>([]);
+  const [bumpingOrderId, setBumpingOrderId] = useState<string | null>(null);
+  const [kdsError, setKdsError] = useState<string | null>(null);
 
   // Quick 86 & Busy Mode Drawer
   const [show86Drawer, setShow86Drawer] = useState(false);
@@ -95,44 +97,118 @@ export function StationKdsBoard({
     orderId: string,
     nextStatus: "NEW" | "PREPARING" | "READY" | "COMPLETED"
   ) => {
-    const res = await fetch("/api/orders/sync", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        orderId,
-        station,
-        nextStatus,
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      emitLocalRealtimeBroadcast({
-        type: "ORDER_STATUS_UPDATED",
-        timestamp: new Date().toISOString(),
-        orderCode: data.order.orderCode,
-        orderId: data.order.id,
-        status: data.order.status,
+    setKdsError(null);
+    setBumpingOrderId(orderId);
+    const prevOrders = orders;
+
+    // Instant 0ms optimistic update so barista sees immediate feedback
+    setOrders((current) =>
+      current.map((ord) => {
+        if (ord.id !== orderId) return ord;
+        const updatedItems = ord.items.map((item) =>
+          item.prepStation === station
+            ? { ...item, stationStatus: nextStatus }
+            : item
+        );
+        const allCompleted = updatedItems.every(
+          (i) => i.stationStatus === "COMPLETED"
+        );
+        const allReadyOrDone = updatedItems.every(
+          (i) => i.stationStatus === "READY" || i.stationStatus === "COMPLETED"
+        );
+        const anyPreparing = updatedItems.some(
+          (i) => i.stationStatus === "PREPARING"
+        );
+        const derivedStatus = allCompleted
+          ? "COMPLETED"
+          : allReadyOrDone
+          ? "READY"
+          : anyPreparing
+          ? "PREPARING"
+          : "NEW";
+        return { ...ord, status: derivedStatus, items: updatedItems };
+      })
+    );
+
+    try {
+      const res = await fetch("/api/orders/sync", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orderId,
+          station,
+          nextStatus,
+        }),
       });
-      fetchKdsOrders();
+      const data = await res.json();
+      if (!res.ok) {
+        setOrders(prevOrders);
+        setKdsError(data.error || "Unable to update ticket status.");
+        return;
+      }
+      if (data.order) {
+        setOrders((current) =>
+          current.map((ord) => (ord.id === data.order.id ? data.order : ord))
+        );
+        emitLocalRealtimeBroadcast({
+          type: "ORDER_STATUS_UPDATED",
+          timestamp: new Date().toISOString(),
+          orderCode: data.order.orderCode,
+          orderId: data.order.id,
+          status: data.order.status,
+        });
+      }
+    } catch {
+      setOrders(prevOrders);
+      setKdsError("Network error updating ticket. Please try again.");
+    } finally {
+      setBumpingOrderId(null);
     }
   };
 
   const handleHandToRider = async (orderCode: string) => {
-    const res = await fetch(`/api/orders/${encodeURIComponent(orderCode)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ riderStatus: "OUT_FOR_DELIVERY" }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      emitLocalRealtimeBroadcast({
-        type: "ORDER_STATUS_UPDATED",
-        timestamp: new Date().toISOString(),
-        orderCode: data.order.orderCode,
-        orderId: data.order.id,
-        status: data.order.status,
+    setKdsError(null);
+    const prevOrders = orders;
+    setOrders((current) =>
+      current.map((ord) =>
+        ord.orderCode === orderCode && ord.deliveryInfo
+          ? {
+              ...ord,
+              deliveryInfo: {
+                ...ord.deliveryInfo,
+                riderStatus: "OUT_FOR_DELIVERY",
+              },
+            }
+          : ord
+      )
+    );
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderCode)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ riderStatus: "OUT_FOR_DELIVERY" }),
       });
-      fetchKdsOrders();
+      const data = await res.json();
+      if (!res.ok) {
+        setOrders(prevOrders);
+        setKdsError(data.error || "Unable to update rider status.");
+        return;
+      }
+      if (data.order) {
+        setOrders((current) =>
+          current.map((ord) => (ord.id === data.order.id ? data.order : ord))
+        );
+        emitLocalRealtimeBroadcast({
+          type: "ORDER_STATUS_UPDATED",
+          timestamp: new Date().toISOString(),
+          orderCode: data.order.orderCode,
+          orderId: data.order.id,
+          status: data.order.status,
+        });
+      }
+    } catch {
+      setOrders(prevOrders);
+      setKdsError("Network error updating rider status.");
     }
   };
 
@@ -211,6 +287,21 @@ export function StationKdsBoard({
           </button>
         </div>
       ))}
+
+      {/* Error Banner if a KDS update fails */}
+      {kdsError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/35 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-center justify-between gap-3">
+          <span>{kdsError}</span>
+          <button
+            type="button"
+            onClick={() => setKdsError(null)}
+            className="p-1 rounded-full hover:bg-rose-100 dark:hover:bg-rose-500/20"
+            aria-label="Dismiss error"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Station Header & Controls */}
       <div className="rounded-2xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-white/10 p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">

@@ -9,7 +9,9 @@ import {
 import {
   createOrSyncOrderInNeon,
   fetchRecentOrdersFromNeon,
+  mapPrismaOrderToRecord,
 } from "@/lib/neon-repo";
+import { isLiveDatabaseConfigured, prisma } from "@/lib/db";
 import { getCurrentSessionUser } from "@/lib/auth";
 import { getCurrentCustomerSession } from "@/lib/customer-auth";
 import { requireStaffRole, verifyManagerPin } from "@/lib/api-auth";
@@ -307,6 +309,24 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    // Hydrate from Neon if order is not in local memory cache
+    const store = getStore();
+    if (
+      !store.orders.some((o) => o.id === parsed.orderId) &&
+      isLiveDatabaseConfigured()
+    ) {
+      const dbOrder = await prisma.order.findUnique({
+        where: { id: parsed.orderId },
+        include: {
+          items: { include: { modifiers: true } },
+          payments: true,
+        },
+      });
+      if (dbOrder) {
+        store.orders.unshift(mapPrismaOrderToRecord(dbOrder));
+      }
+    }
+
     const order = await updateOrderStationStatus({
       orderId: parsed.orderId,
       station: parsed.station,
@@ -318,6 +338,46 @@ export async function PATCH(req: NextRequest) {
       approvedByManagerName,
       voidReason: parsed.voidReason,
     });
+
+    // Persist station & order status updates directly to Neon PostgreSQL
+    if (isLiveDatabaseConfigured()) {
+      try {
+        const now = new Date();
+        if (parsed.nextStatus === "VOIDED" || parsed.nextStatus === "REFUNDED") {
+          await prisma.order.updateMany({
+            where: { id: order.id },
+            data: {
+              status: "VOIDED",
+              paymentStatus: "REFUNDED",
+              ...(parsed.voidReason ? { notes: `VOID: ${parsed.voidReason}` } : {}),
+            },
+          });
+        } else {
+          await prisma.orderItem.updateMany({
+            where:
+              parsed.station === "ALL"
+                ? { orderId: order.id }
+                : { orderId: order.id, prepStation: parsed.station },
+            data: {
+              stationStatus: parsed.nextStatus,
+              ...(parsed.nextStatus === "PREPARING" ? { startedAt: now } : {}),
+              ...(parsed.nextStatus === "READY" ? { readyAt: now } : {}),
+              ...(parsed.nextStatus === "COMPLETED" ? { completedAt: now } : {}),
+            },
+          });
+
+          await prisma.order.updateMany({
+            where: { id: order.id },
+            data: {
+              status: order.status,
+              ...(order.status === "COMPLETED" ? { completedAt: now } : {}),
+            },
+          });
+        }
+      } catch (dbErr) {
+        console.warn("[KDS PATCH] Neon sync warning:", dbErr);
+      }
+    }
 
     return NextResponse.json({ ok: true, order });
   } catch (err) {

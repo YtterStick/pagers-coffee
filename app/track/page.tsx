@@ -17,6 +17,8 @@ import {
   Store,
   Utensils,
   Wifi,
+  RefreshCw,
+  Star,
 } from "lucide-react";
 import { CustomerShell } from "@/components/CustomerShell";
 import { LiveDeliveryMap } from "@/components/LiveDeliveryMap";
@@ -42,11 +44,40 @@ export default function AccountLiveTrackPage() {
   const [simulatedProgress, setSimulatedProgress] = useState(0.45);
   const [manualCode, setManualCode] = useState("");
   const [showLookup, setShowLookup] = useState(false);
+  const [isConfirmingReceived, setIsConfirmingReceived] = useState(false);
+  const [justReceivedCode, setJustReceivedCode] = useState<string | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Refresh live when KDS/POS updates an order
   useRealtimeSubscription(() => {
     refreshCustomer();
   });
+
+  // Auto-refresh active orders every 6s across devices (phone + store iPad)
+  useEffect(() => {
+    if (!customer) return;
+    const timer = setInterval(() => {
+      refreshCustomer();
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [customer, refreshCustomer]);
+
+  const handleConfirmReceived = async (code: string) => {
+    setIsConfirmingReceived(true);
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(code)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "CONFIRM_RECEIVED" }),
+      });
+      if (res.ok) {
+        setJustReceivedCode(code);
+        await refreshCustomer();
+      }
+    } finally {
+      setIsConfirmingReceived(false);
+    }
+  };
 
   const activeOrders = useMemo(
     () =>
@@ -167,14 +198,32 @@ export default function AccountLiveTrackPage() {
             </h1>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowLookup((s) => !s)}
-            className="text-xs font-semibold text-[#64748B] dark:text-[#94A3B8] hover:text-[#2563EB] dark:hover:text-[#F5B800] inline-flex items-center gap-1.5 transition"
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span>Have a receipt code?</span>
-          </button>
+          <div className="flex items-center gap-3">
+            {customer && (
+              <button
+                type="button"
+                onClick={async () => {
+                  setIsRefreshing(true);
+                  await refreshCustomer();
+                  setIsRefreshing(false);
+                }}
+                className="px-3 py-1.5 rounded-full bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-white/10 text-xs font-semibold text-[#475569] dark:text-slate-300 hover:border-[#2563EB] inline-flex items-center gap-1.5 transition"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+                />
+                <span>Refresh</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowLookup((s) => !s)}
+              className="text-xs font-semibold text-[#64748B] dark:text-[#94A3B8] hover:text-[#2563EB] dark:hover:text-[#F5B800] inline-flex items-center gap-1.5 transition"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span>Have a receipt code?</span>
+            </button>
+          </div>
         </div>
 
         {/* Optional Receipt Code Lookup (Collapsed by default) */}
@@ -197,6 +246,31 @@ export default function AccountLiveTrackPage() {
               Look Up
             </button>
           </form>
+        )}
+
+        {justReceivedCode && (
+          <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/35 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-xs font-bold text-emerald-800 dark:text-[#10B981] flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  Order #{justReceivedCode} marked as received! Enjoy your
+                  Pager&apos;s Coffee.
+                </span>
+              </div>
+              <p className="text-[11px] text-emerald-800/80 dark:text-slate-300">
+                Rate your experience to claim our limited-edition Clicker
+                Keychain pass.
+              </p>
+            </div>
+            <Link
+              href="/rewards#feedback"
+              className="px-4 py-2 rounded-full bg-[#F5B800] hover:bg-[#E0A800] text-[#0B1020] font-bold text-xs inline-flex items-center gap-1.5 shrink-0 transition"
+            >
+              <Star className="w-3.5 h-3.5" />
+              <span>Rate Experience</span>
+            </Link>
+          </div>
         )}
 
         {isLoading ? (
@@ -462,6 +536,23 @@ export default function AccountLiveTrackPage() {
                       {formatPhp(trackedOrder.grandTotal)}
                     </span>
                   </div>
+                  {trackedOrder.status !== "PENDING_VERIFICATION" && (
+                    <button
+                      type="button"
+                      disabled={isConfirmingReceived}
+                      onClick={() =>
+                        handleConfirmReceived(trackedOrder.orderCode)
+                      }
+                      className="mt-2 w-full py-2.5 rounded-full bg-[#10B981] hover:opacity-95 text-[#0B1020] font-bold text-xs inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>
+                        {isConfirmingReceived
+                          ? "Confirming..."
+                          : "Confirm Order Received"}
+                      </span>
+                    </button>
+                  )}
                   <Link
                     href={`/track/${trackedOrder.orderCode}`}
                     className="mt-2 w-full py-2 rounded-full border border-slate-200 dark:border-white/15 hover:border-[#2563EB] dark:hover:border-[#F5B800] text-center font-semibold text-[11px] block text-[#0F172A] dark:text-white transition"

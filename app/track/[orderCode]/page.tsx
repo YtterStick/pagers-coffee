@@ -18,6 +18,8 @@ import {
   Utensils,
   Copy,
   Check,
+  RefreshCw,
+  Star,
 } from "lucide-react";
 import { CustomerShell } from "@/components/CustomerShell";
 import { LiveDeliveryMap } from "@/components/LiveDeliveryMap";
@@ -36,24 +38,74 @@ export default function LiveOrderTrackerPage() {
   const [order, setOrder] = useState<OrderRecord | null>(null);
   const [storeAddress, setStoreAddress] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [isCheckingIn, setIsCheckingIn] = useState(false);
+  const [isConfirmingReceived, setIsConfirmingReceived] = useState(false);
   const [copiedWifi, setCopiedWifi] = useState(false);
 
-  const loadOrder = useCallback(async () => {
+  const loadOrder = useCallback(async (manual = false) => {
+    if (manual) setIsRefreshing(true);
     try {
-      const res = await fetch(`/api/orders/${encodeURIComponent(orderCode)}`);
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderCode)}`, {
+        cache: "no-store",
+      });
       if (!res.ok) return;
       const data = await res.json();
       setOrder(data.order);
       setStoreAddress(data.storeAddress || "");
     } finally {
       setIsLoading(false);
+      if (manual) setIsRefreshing(false);
     }
   }, [orderCode]);
 
   useEffect(() => {
     loadOrder();
   }, [loadOrder]);
+
+  // Automatic cross-device live refresh every 6 seconds while order is active
+  useEffect(() => {
+    if (
+      !order ||
+      order.status === "COMPLETED" ||
+      order.status === "CANCELLED" ||
+      order.status === "VOIDED"
+    ) {
+      return;
+    }
+    const timer = setInterval(() => {
+      loadOrder();
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [order, loadOrder]);
+
+  const handleConfirmReceived = async () => {
+    if (!order) return;
+    setIsConfirmingReceived(true);
+    try {
+      const res = await fetch(
+        `/api/orders/${encodeURIComponent(order.orderCode)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "CONFIRM_RECEIVED" }),
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setOrder(data.order);
+        emitLocalRealtimeBroadcast({
+          type: "ORDER_STATUS_UPDATED",
+          timestamp: new Date().toISOString(),
+          orderCode: data.order.orderCode,
+          orderId: data.order.id,
+          status: "COMPLETED",
+        });
+      }
+    } finally {
+      setIsConfirmingReceived(false);
+    }
+  };
 
   useRealtimeSubscription(
     useCallback(
@@ -176,10 +228,22 @@ export default function LiveOrderTrackerPage() {
           >
             <ArrowLeft className="w-4 h-4" /> Back to Menu
           </Link>
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-[11px] font-semibold text-emerald-700 dark:text-[#10B981]">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] animate-pulse" />
-            Live Updates
-          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => loadOrder(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-white/10 text-[11px] font-semibold text-[#475569] dark:text-slate-300 hover:border-[#2563EB] transition"
+            >
+              <RefreshCw
+                className={`w-3 h-3 ${isRefreshing ? "animate-spin" : ""}`}
+              />
+              <span>Refresh</span>
+            </button>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-[11px] font-semibold text-emerald-700 dark:text-[#10B981]">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] animate-pulse" />
+              Live Updates
+            </span>
+          </div>
         </div>
 
         {isLoading ? (
@@ -447,6 +511,56 @@ export default function LiveOrderTrackerPage() {
                   Wi-Fi with any ₱150+ in-store order.
                 </span>
               </div>
+            )}
+
+            {/* Customer "Order Received" Confirmation or Completed Thank-You Card */}
+            {!isCancelled && !isPendingVerification && (
+              order.status === "COMPLETED" ? (
+                <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/35 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold text-emerald-800 dark:text-[#10B981] flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>Order Received — Enjoy your Pager&apos;s Coffee!</span>
+                    </div>
+                    <p className="text-[11px] text-emerald-800/80 dark:text-slate-300">
+                      Loved your order? Share a quick rating to claim our limited-edition Clicker Keychain pass.
+                    </p>
+                  </div>
+                  <Link
+                    href="/rewards#feedback"
+                    className="px-4 py-2 rounded-full bg-[#F5B800] hover:bg-[#E0A800] text-[#0B1020] font-bold text-xs inline-flex items-center gap-1.5 shrink-0 transition"
+                  >
+                    <Star className="w-3.5 h-3.5" />
+                    <span>Rate Experience</span>
+                  </Link>
+                </div>
+              ) : (order.status === "READY" ||
+                  order.status === "PREPARING" ||
+                  order.deliveryInfo?.riderStatus === "OUT_FOR_DELIVERY") && (
+                <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-[#2563EB]/15 border border-[#2563EB]/30 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold text-[#0F172A] dark:text-white">
+                      Already got your order?
+                    </div>
+                    <p className="text-[11px] text-[#64748B] dark:text-slate-300">
+                      Confirm once you&apos;ve received your drinks and food.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isConfirmingReceived}
+                    onClick={handleConfirmReceived}
+                    className="px-4 py-2.5 rounded-full bg-[#10B981] hover:opacity-95 text-[#0B1020] font-bold text-xs inline-flex items-center gap-1.5 shrink-0 transition disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      {isConfirmingReceived
+                        ? "Confirming..."
+                        : "Confirm Order Received"}
+                    </span>
+                  </button>
+                </div>
+              )
             )}
 
             {/* Order Summary */}
