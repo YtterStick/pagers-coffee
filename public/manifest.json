@@ -1,0 +1,18 @@
+{
+  "name": "Pager's Coffee House — POS & Ordering",
+  "short_name": "Pager's Coffee",
+  "description": "Offline-first POS, Dual-Station KDS, and Specialty Coffee Ordering for Pager's Coffee House (2F GV Square, Lagro QC).",
+  "start_url": "/pos",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0B1020",
+  "theme_color": "#2563EB",
+  "icons": [
+    {
+      "src": "/images/pagers-logo.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}

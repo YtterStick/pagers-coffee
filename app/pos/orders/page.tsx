@@ -107,6 +107,61 @@ export default function PosOrdersAndParkedPage() {
     }
   };
 
+  const handleDispatchDeliveryRider = async (ord: OrderRecord) => {
+    try {
+      const lalaRes = await fetch("/api/delivery/lalamove", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "BOOK",
+          orderCode: ord.orderCode,
+          zoneId: ord.deliveryInfo?.zoneId,
+          destAddress: ord.deliveryInfo?.streetAddress,
+          recipientName: ord.customerName,
+          recipientPhone: ord.deliveryInfo?.contactPhone,
+          remarks: ord.deliveryInfo?.riderInstructions,
+        }),
+      });
+      const lalaData = lalaRes.ok ? await lalaRes.json() : null;
+      const booking = lalaData?.booking;
+
+      const res = await fetch(
+        `/api/orders/${encodeURIComponent(ord.orderCode)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            riderStatus: "OUT_FOR_DELIVERY",
+            riderName: booking?.riderName,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (res.ok) {
+        emitLocalRealtimeBroadcast({
+          type: "ORDER_STATUS_UPDATED",
+          timestamp: new Date().toISOString(),
+          orderCode: ord.orderCode,
+          orderId: data.order?.id,
+          message:
+            booking?.mode === "LALAMOVE"
+              ? `Lalamove rider booked for #${ord.orderCode}`
+              : `Rider dispatched for #${ord.orderCode}`,
+        });
+        setMessage(
+          booking?.mode === "LALAMOVE"
+            ? `Lalamove rider booked for #${ord.orderCode}${
+                booking.shareLink ? ` · Track: ${booking.shareLink}` : ""
+              }`
+            : `Local rider dispatched for #${ord.orderCode}.`
+        );
+        loadData();
+      }
+    } catch {
+      await handleRiderStatus(ord.orderCode, "OUT_FOR_DELIVERY");
+    }
+  };
+
   const handleRiderStatus = async (
     orderCode: string,
     riderStatus: "OUT_FOR_DELIVERY" | "DELIVERED"
@@ -514,16 +569,11 @@ export default function PosOrdersAndParkedPage() {
                           </button>
                         ) : (
                           <button
-                            onClick={() =>
-                              handleRiderStatus(
-                                ord.orderCode,
-                                "OUT_FOR_DELIVERY"
-                              )
-                            }
+                            onClick={() => handleDispatchDeliveryRider(ord)}
                             className="px-2.5 py-1.5 rounded-lg bg-[#2563EB] text-white font-bold inline-flex items-center gap-1"
                           >
                             <Bike className="w-3.5 h-3.5 text-[#F5B800]" />{" "}
-                            Dispatch Rider
+                            Dispatch / Book Rider
                           </button>
                         ))}
                       <button

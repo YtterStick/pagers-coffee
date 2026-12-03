@@ -9,6 +9,7 @@ import { ThemeProvider } from "@/components/ThemeProvider";
 import { CustomerAuthProvider } from "@/components/CustomerAuthProvider";
 import { CustomerCartProvider } from "@/components/CustomerCartProvider";
 import { DevRoleSwitcher } from "@/components/DevRoleSwitcher";
+import { PwaRegistrar } from "@/components/PwaRegistrar";
 
 const titanOne = Titan_One({
   subsets: ["latin"],
@@ -32,6 +33,7 @@ export const metadata: Metadata = {
   title: "Pager's Coffee House | Midnight Pager Café & Study Lounge · Lagro QC",
   description:
     "Late-night specialty coffee, handcrafted drinks, and study lounge open Mon–Sat 9:00 AM to 3:00 AM on the 2nd Floor of GV Square, Lagro, Quezon City.",
+  manifest: "/manifest.json",
 };
 
 export default function RootLayout({
@@ -50,6 +52,7 @@ export default function RootLayout({
           <CustomerAuthProvider>
             <CustomerCartProvider>
               {children}
+              <PwaRegistrar />
               <DevRoleSwitcher />
             </CustomerCartProvider>
           </CustomerAuthProvider>
