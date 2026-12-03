@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Coffee,
   ChefHat,
@@ -33,8 +33,13 @@ export function StationKdsBoard({
   const [busyModeExtraMins, setBusyModeExtraMins] = useState(0);
   const [nowMs, setNowMs] = useState<number>(Date.now());
   const [curbsideAlerts, setCurbsideAlerts] = useState<OrderRecord[]>([]);
-  const [bumpingOrderId, setBumpingOrderId] = useState<string | null>(null);
+  const [inFlightIds, setInFlightIds] = useState<string[]>([]);
   const [kdsError, setKdsError] = useState<string | null>(null);
+
+  // Track recently bumped orders so stale background GETs never revert fast clicks
+  const inFlightSetRef = useRef<Set<string>>(new Set());
+  const recentBumpTsRef = useRef<Map<string, number>>(new Map());
+  const fetchSeqRef = useRef<number>(0);
 
   // Quick 86 & Busy Mode Drawer
   const [show86Drawer, setShow86Drawer] = useState(false);
@@ -42,15 +47,31 @@ export function StationKdsBoard({
   const [modifierGroups, setModifierGroups] = useState<SeedModifierGroup[]>([]);
 
   const fetchKdsOrders = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     try {
-      const res = await fetch("/api/orders/sync");
+      const res = await fetch("/api/orders/sync", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
-      const allOrders: OrderRecord[] = data.orders || [];
-      setOrders(allOrders);
+      // Drop out-of-order responses if a newer fetch already started
+      if (seq !== fetchSeqRef.current) return;
+
+      const serverOrders: OrderRecord[] = data.orders || [];
+      const now = Date.now();
+      setOrders((prev) => {
+        const prevMap = new Map(prev.map((o) => [o.id, o]));
+        return serverOrders.map((srv) => {
+          const isInFlight = inFlightSetRef.current.has(srv.id);
+          const lastBump = recentBumpTsRef.current.get(srv.id) || 0;
+          // Preserve local optimistic/confirmed state for orders currently saving or bumped < 2.5s ago
+          if ((isInFlight || now - lastBump < 2500) && prevMap.has(srv.id)) {
+            return prevMap.get(srv.id)!;
+          }
+          return srv;
+        });
+      });
       setBusyModeExtraMins(data.busyModeExtraMins || 0);
       setCurbsideAlerts(
-        allOrders.filter(
+        serverOrders.filter(
           (o) =>
             o.channel === "CURBSIDE" &&
             Boolean(o.curbsideArrivedAt) &&
@@ -97,14 +118,19 @@ export function StationKdsBoard({
     orderId: string,
     nextStatus: "NEW" | "PREPARING" | "READY" | "COMPLETED"
   ) => {
+    if (inFlightSetRef.current.has(orderId)) return;
     setKdsError(null);
-    setBumpingOrderId(orderId);
-    const prevOrders = orders;
+    inFlightSetRef.current.add(orderId);
+    recentBumpTsRef.current.set(orderId, Date.now());
+    setInFlightIds(Array.from(inFlightSetRef.current));
+
+    let prevTargetOrder: OrderRecord | undefined;
 
     // Instant 0ms optimistic update so barista sees immediate feedback
     setOrders((current) =>
       current.map((ord) => {
         if (ord.id !== orderId) return ord;
+        prevTargetOrder = ord;
         const updatedItems = ord.items.map((item) =>
           item.prepStation === station
             ? { ...item, stationStatus: nextStatus }
@@ -142,10 +168,16 @@ export function StationKdsBoard({
       });
       const data = await res.json();
       if (!res.ok) {
-        setOrders(prevOrders);
+        if (prevTargetOrder) {
+          const rollback = prevTargetOrder;
+          setOrders((current) =>
+            current.map((ord) => (ord.id === orderId ? rollback : ord))
+          );
+        }
         setKdsError(data.error || "Unable to update ticket status.");
         return;
       }
+      recentBumpTsRef.current.set(orderId, Date.now());
       if (data.order) {
         setOrders((current) =>
           current.map((ord) => (ord.id === data.order.id ? data.order : ord))
@@ -159,10 +191,16 @@ export function StationKdsBoard({
         });
       }
     } catch {
-      setOrders(prevOrders);
+      if (prevTargetOrder) {
+        const rollback = prevTargetOrder;
+        setOrders((current) =>
+          current.map((ord) => (ord.id === orderId ? rollback : ord))
+        );
+      }
       setKdsError("Network error updating ticket. Please try again.");
     } finally {
-      setBumpingOrderId(null);
+      inFlightSetRef.current.delete(orderId);
+      setInFlightIds(Array.from(inFlightSetRef.current));
     }
   };
 
